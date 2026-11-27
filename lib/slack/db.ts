@@ -43,6 +43,23 @@ export function createSlackDb(url: string, ca?: string): { db: SlackDb; close: (
         due_date: f.due_date ? (f.due_date instanceof Date ? f.due_date.toISOString().slice(0, 10) : String(f.due_date)) : null,
       }));
     },
+    async findFacts(userId, customerIds, opts) {
+      const r = await pool.query<Omit<SlackFact, "message_at" | "due_date"> & { message_at: Date | string; due_date: Date | string | null }>(
+        "select * from private.worker_slack_facts_find($1, $2::uuid[], true, $3, $4, $5)",
+        [userId, customerIds, opts.limit, opts.oldestFirst, opts.keyword ?? null],
+      );
+      return r.rows.map((f) => ({
+        ...f,
+        message_at: new Date(f.message_at).toISOString(),
+        due_date: f.due_date ? (f.due_date instanceof Date ? f.due_date.toISOString().slice(0, 10) : String(f.due_date)) : null,
+      }));
+    },
+    async factSpan(userId, customerIds) {
+      const r = await one<{ facts: string | number; first_at: Date | string | null; last_at: Date | string | null }>(
+        "select facts, first_at, last_at from private.worker_slack_fact_span($1, $2::uuid[])", [userId, customerIds]);
+      if (!r || !r.first_at || !r.last_at) return null;
+      return { facts: Number(r.facts), first: new Date(r.first_at).toISOString(), last: new Date(r.last_at).toISOString() };
+    },
     async metrics(userId, customerIds, limit) {
       const r = await pool.query<Omit<SlackMetric, "message_at"> & { message_at: Date | string }>(
         "select * from private.worker_slack_metrics($1, $2::uuid[], $3)",

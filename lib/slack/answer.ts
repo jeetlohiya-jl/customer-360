@@ -103,7 +103,7 @@ export const ANSWER_SYSTEM_PROMPT = `You answer questions from Cirkla employees 
 You get numbered facts (F1, F2, ...) extracted from customer emails and from internal Cirkla emails about the customer, newest first (F1 is the newest). Use ONLY these facts; never guess or use outside knowledge.
 
 How to answer:
-- If the message says "Answer style: EARLIEST": the facts are OLDEST first (F1 is the oldest). Answer with the earliest fact that answers the question, with its full date ("The first samples went out on 3 Mar 2025: …"), then at most 2 short bullets on what followed. If no fact answers it, say so plainly and give the date the stored facts start from (see the coverage line).
+- If the message says "Answer style: EARLIEST": the facts are OLDEST first (F1 is the oldest). Answer with the earliest fact that answers the question, with its full date ("The first samples went out on 3 Mar 2025: …"), then at most 2 short bullets on what followed. End with one short line saying how far back Customer 360's emails go ("Emails in Customer 360 start 8 Aug 2024."). If no fact answers it, say so plainly and give that date.
 - If the message says "Answer style: LATEST": report what happened on the most recent date in the facts. Start from F1 and cover the important items of that date (decisions, prices, open asks, shipments), at most 3, in one to three short sentences starting with the date ("24 Oct 2026: Glenn decided internally to … He also told Greg …"). No bullets. Internal decisions and plans count as updates; say "internally" for them. Mention an earlier item only if the latest makes no sense without it.
 - If the message says "Answer style: HISTORY": the facts are a sample from every month with activity. Write one line per month, newest month first: "*Oct 2026:* what mattered that month, in at most 30 words [F1][F4]". Cover every month in the facts; merge routine items, keep orders, prices, samples, trials, quality issues and decisions. Start with one short sentence on the overall arc. Total under 350 words.
 - Otherwise: first line is the direct answer in one short sentence, then at most 4 bullets, newest first, each ONE line of at most 20 words: "• 14 Oct 2026: what happened".
@@ -211,7 +211,7 @@ export function factLine(f: SlackFact, i: number): string {
 }
 
 const STOP = new Set(("the and for are was were did does can how why who our you my me we us it its his her has had not any all off out get got via per too yet now new old one two "
-  + "about above after again against also among another anything around asked asking based been before being below between both bring could does doing done down during each email emails even ever every first from have having here into just know last latest like look made make many more most much need never next only other over please previous same send sent show since some such than that their them then there these they thing things this those through till time today told under until upon very want wanted were what when where which while whom whose will with within would year years your ours ourselves cirkla thread beginning earliest start started history check tell give find happen happened update updates recent foods").split(" "));
+  + "about above after again against also among another anything around asked asking based been before being below between both bring could does doing done down during each email emails even ever every first from have having here into just know last latest like look made make many more most much need never next only other over please previous same send sent show since some such than that their them then there these they thing things this those through till time today told under until upon very want wanted were what when where which while whom whose will with within would year years your ours ourselves cirkla thread beginning earliest start started history check tell give find happen happened update updates recent foods regarding discussion discussed").split(" "));
 
 /**
  * The question's own subject words ("sample", "trays", "1.7"), without stop words or
@@ -249,7 +249,10 @@ export function wantsEarliest(q: string): boolean {
 }
 
 /** One line telling the model (and so the reader) how far back the stored facts go. */
-export function coverageLine(all: SlackFact[], fetchedLimit: number): string {
+export function coverageLine(all: SlackFact[], fetchedLimit: number, span?: { facts: number; first: string; last: string }): string {
+  if (span) {
+    return `Stored facts for this customer: ${span.facts}, from ${fmtDate(span.first)} to ${fmtDate(span.last)}. Emails before ${fmtDate(span.first)} are not in Customer 360.`;
+  }
   if (all.length === 0) return "";
   const dates = all.map((f) => f.message_at).sort();
   const more = all.length >= fetchedLimit ? " (at least; older ones may exist)" : "";

@@ -80,3 +80,35 @@ describe("'first' and 'earliest' questions (the DiLuigi samples case)", () => {
     expect(coverageLine([fact("a", "2026-02-27T10:00:00.000Z")], 1)).toContain("(at least; older ones may exist)");
   });
 });
+
+describe("whole-history search (0019): the newest 1,000 facts do not reach far enough back", () => {
+  it("finds a 2024 sample discussion through the oldest-first and word searches, and states the true span", async () => {
+    const prompts: string[] = [];
+    const searches: { oldestFirst: boolean; keyword?: string }[] = [];
+    const recent = FACTS.filter((f) => f.message_at >= "2026-04-01T00:00:00.000Z"); // what the newest-1000 window returns
+    const old2024 = fact("s2024", "2024-08-12T10:00:00.000Z", { fact_type: "requirement", stance: "request", summary: "Steven (DiLuigi) asked Glenn for samples of the 1.7 tray." });
+    const db: SlackDb = {
+      eventSeen: async () => false,
+      user: async () => ({ user_id: "u1", is_admin: true }),
+      allow: async () => true,
+      customers: async () => [{ customer_id: "c1", customer_name: "DiLuigi Foods", matched: "diluigi" }],
+      facts: async () => recent,
+      findFacts: async (_u, _c, o) => (searches.push({ oldestFirst: o.oldestFirst, keyword: o.keyword }), o.keyword === "sample" || !o.keyword ? [old2024] : []),
+      factSpan: async () => ({ facts: 2391, first: "2024-08-08T10:00:00.000Z", last: "2026-11-25T10:00:00.000Z" }),
+      reserve: async () => "r1",
+      settle: async () => undefined,
+    };
+    const deps = {
+      db,
+      slack: { userEmail: async () => "jeet@gocirkla.com", post: async () => undefined, earlierMessages: async () => [] },
+      model: { answer: async (p: string) => (prompts.push(p), { text: "ok [F1]", usage: { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } }) },
+      appUrl: "https://c360.example",
+      today: "2026-11-27",
+    };
+    expect(await handleDm(deps, { eventId: "E9", user: "U1", channel: "D1", text: "when was the first discussion with diluigi foods regarding samples?", ts: "1.0" })).toBe("answered");
+    expect(searches).toContainEqual({ oldestFirst: true, keyword: undefined });
+    expect(searches).toContainEqual({ oldestFirst: true, keyword: "sample" });
+    expect(prompts[0]).toMatch(/F1 \| 12 Aug 2024 \|[^\n]*samples of the 1\.7 tray/);
+    expect(prompts[0]).toContain("Stored facts for this customer: 2391, from 8 Aug 2024 to 25 Nov 2026.");
+  });
+});

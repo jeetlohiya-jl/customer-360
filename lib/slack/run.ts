@@ -21,6 +21,10 @@ export interface SlackDb {
   facts(userId: string, customerIds: string[], showOwner: boolean, limit: number): Promise<SlackFact[]>;
   /** 0018: the customers' numbers this person may see, newest first. */
   metrics?(userId: string, customerIds: string[], limit: number): Promise<SlackMetric[]>;
+  /** 0019: facts from the whole history, oldest first and/or mentioning one word. */
+  findFacts?(userId: string, customerIds: string[], opts: { oldestFirst: boolean; keyword?: string; limit: number }): Promise<SlackFact[]>;
+  /** 0019: how many facts the person may see for these customers, and their first and last dates. */
+  factSpan?(userId: string, customerIds: string[]): Promise<{ facts: number; first: string; last: string } | null>;
   reserve(microUsd: number): Promise<string | null>;
   settle(reservationId: string, usage: Usage & { actual_microusd: number; model: string }): Promise<void>;
 }
@@ -140,7 +144,19 @@ export async function handleDm(deps: SlackDeps, ev: DmEvent): Promise<DmOutcome>
     const askedWords = questionKeywords(topicText, customers);
     // Every question reads the customer's whole stored history (up to HISTORY_FETCH facts):
     // only a selection of it goes to the AI, but "first" and "how far back" need all of it.
-    const factRows = await deps.db.facts(who.user_id, customers.map((c) => c.customer_id), true, HISTORY_FETCH);
+    const ids = customers.map((c) => c.customer_id);
+    const newest = await deps.db.facts(who.user_id, ids, true, HISTORY_FETCH);
+    // The newest facts may not reach back far (a busy customer has thousands): "first" questions also
+    // read the oldest facts, and every question reads the facts that mention its own words, from any year.
+    const older: SlackFact[] = [];
+    if (deps.db.findFacts) {
+      if (earliest) older.push(...(await deps.db.findFacts(who.user_id, ids, { oldestFirst: true, limit: 300 })));
+      for (const k of askedWords) older.push(...(await deps.db.findFacts(who.user_id, ids, { oldestFirst: earliest, keyword: k, limit: 150 })));
+    }
+    const byId = new Map<string, SlackFact>();
+    for (const f of [...newest, ...older]) byId.set(f.fact_id, f);
+    const factRows = [...byId.values()];
+    const span = deps.db.factSpan ? await deps.db.factSpan(who.user_id, ids).catch(() => null) : null;
     // Questions about size, volumes or usage also get the customers' numbers (0018), as facts of type "metric".
     const numberRows = types.includes("metric") && deps.db.metrics
       ? (await deps.db.metrics(who.user_id, customers.map((c) => c.customer_id), 60)).map(metricAsFact)
@@ -173,7 +189,7 @@ export async function handleDm(deps: SlackDeps, ev: DmEvent): Promise<DmOutcome>
       latest,
       history,
       earliest,
-      coverage: coverageLine(factRows, HISTORY_FETCH),
+      coverage: span ? coverageLine([], 0, span) : coverageLine(factRows, HISTORY_FETCH),
       openItems,
       focus: focusPeople(question, facts),
     });
