@@ -9,7 +9,7 @@ import { costMicroUsd, ModelError, type Usage } from "@/lib/extract/model";
 import { MODEL_ID } from "@/lib/extract/prompt";
 import { redact } from "@/lib/extract/redact";
 import { errorCode } from "@/lib/scan/errors";
-import { buildAnswerPrompt, focusPeople, HELP_TEXT, HISTORY_FETCH, isHelp, LATEST_FACTS, noTopicFacts, pickCustomers, renderAnswer, selectFacts, selectHistory, topicTypes, wantsHistory, wantsLatest, wantsOpenItems, metricAsFact, type CustomerMatch, type SlackFact, type SlackMetric } from "./answer";
+import { buildAnswerPrompt, focusPeople, HELP_TEXT, HISTORY_FETCH, isHelp, LATEST_FACTS, noTopicFacts, pickCustomers, renderAnswer, selectFacts, selectHistory, topicTypes, wantsHistory, wantsLatest, wantsOpenItems, metricAsFact, coverageLine, distinctiveKeywords, matchesKeywords, questionKeywords, wantsEarliest, type CustomerMatch, type SlackFact, type SlackMetric } from "./answer";
 import { SlackError, type SlackApi } from "./api";
 import { answerReservationMicroUsd, type AnswerModel } from "./model";
 
@@ -95,6 +95,9 @@ export async function handleDm(deps: SlackDeps, ev: DmEvent): Promise<DmOutcome>
 
     let question = redact(ev.text.slice(0, 1000)).text;
     let customers = pickCustomers(await deps.db.customers(question));
+    // The earlier question a follow-up continues ("can we check from the earliest emails?"
+    // after "when were the first samples sent to DiLuigi?"): its subject carries over.
+    let carried = "";
     // Follow-ups: "summary since the beginning of this account" after asking about Premio
     // uses Premio; a bare "Premio" after a question with no customer answers that question.
     // The earlier messages are read from Slack for this reply only, never stored.
@@ -105,6 +108,7 @@ export async function handleDm(deps: SlackDeps, ev: DmEvent): Promise<DmOutcome>
         const theirs = pickCustomers(await deps.db.customers(text));
         if (customers.length === 0 && theirs.length > 0) {
           customers = theirs;
+          carried = text.slice(0, 500);
           counts.follow_up = 1;
           break;
         }
@@ -124,11 +128,19 @@ export async function handleDm(deps: SlackDeps, ev: DmEvent): Promise<DmOutcome>
 
     // Colleagues' names are always shown (decision D2 changed 2026-10-22: answers name people).
     // Topic words come from the question minus the customer's name ("Quality Meats" is not a quality question).
-    const topicText = customers.reduce((q, c) => q.replace(new RegExp(c.matched.split(" ").map((w) => w.replace(/[^a-z0-9]/g, "")).filter(Boolean).join("[^a-z0-9]+"), "gi"), " "), question);
+    const fullText = carried ? `${carried}\n${question}` : question;
+    const topicText = customers.reduce((q, c) => q.replace(new RegExp(c.matched.split(" ").map((w) => w.replace(/[^a-z0-9]/g, "")).filter(Boolean).join("[^a-z0-9]+"), "gi"), " "), fullText);
     const openItems = wantsOpenItems(topicText);
-    const history = !openItems && wantsHistory(question);
+    // "When was the first…", "earliest", "previous years": answered from the OLDEST facts,
+    // unless a month-by-month summary is asked for outright.
+    const summaryAsked = /\b(?:month[- ]?(?:wise|by[- ]month)|monthly|timeline|summary|summari[sz]e|overview|recap)\b/i.test(question);
+    const earliest = !openItems && !summaryAsked && wantsEarliest(fullText);
+    const history = !openItems && !earliest && wantsHistory(fullText);
     const types = topicTypes(topicText);
-    const factRows = await deps.db.facts(who.user_id, customers.map((c) => c.customer_id), true, history ? HISTORY_FETCH : 120);
+    const askedWords = questionKeywords(topicText, customers);
+    // Every question reads the customer's whole stored history (up to HISTORY_FETCH facts):
+    // only a selection of it goes to the AI, but "first" and "how far back" need all of it.
+    const factRows = await deps.db.facts(who.user_id, customers.map((c) => c.customer_id), true, HISTORY_FETCH);
     // Questions about size, volumes or usage also get the customers' numbers (0018), as facts of type "metric".
     const numberRows = types.includes("metric") && deps.db.metrics
       ? (await deps.db.metrics(who.user_id, customers.map((c) => c.customer_id), 60)).map(metricAsFact)
@@ -139,8 +151,16 @@ export async function handleDm(deps: SlackDeps, ev: DmEvent): Promise<DmOutcome>
       await reply(MESSAGES.noFacts(customers.map((c) => c.customer_name).join(", ")));
       return (outcome = "no_facts");
     }
-    const latest = !history && !openItems && wantsLatest(question);
-    const selected = history ? selectHistory(types.length ? all.filter((f) => types.includes(f.fact_type)) : all) : selectFacts(all, types, { openFirst: openItems });
+    const keywords = distinctiveKeywords(askedWords, all);
+    counts.keywords = keywords.length;
+    const latest = !history && !openItems && !earliest && wantsLatest(question);
+    // A fact is on topic if its type fits the question, or it mentions the question's own words ("samples").
+    const pool = types.length ? all.filter((f) => types.includes(f.fact_type) || (keywords.length > 0 && matchesKeywords(f, keywords))) : all;
+    const selected = history
+      ? selectHistory(pool)
+      : earliest
+        ? selectFacts([...pool].reverse(), [], { keywords })
+        : selectFacts(pool, [], { openFirst: openItems, keywords });
     const facts = latest ? selected.slice(0, LATEST_FACTS) : selected;
     counts.facts = facts.length;
     if (facts.length === 0) {
@@ -149,9 +169,11 @@ export async function handleDm(deps: SlackDeps, ev: DmEvent): Promise<DmOutcome>
       return (outcome = "no_topic_facts");
     }
 
-    const prompt = buildAnswerPrompt(question, customers, facts, deps.today ?? new Date().toISOString().slice(0, 10), {
+    const prompt = buildAnswerPrompt(fullText, customers, facts, deps.today ?? new Date().toISOString().slice(0, 10), {
       latest,
       history,
+      earliest,
+      coverage: coverageLine(factRows, HISTORY_FETCH),
       openItems,
       focus: focusPeople(question, facts),
     });
